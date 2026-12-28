@@ -1,0 +1,101 @@
+name: Release
+
+# Push a tag such as v1.0.0, or start it by hand from the Actions page.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'رقم الإصدار، مثل 1.0.1'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          version="${INPUT:-${GITHUB_REF_NAME}}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+            echo "::error::اكتب رقم الإصدار بهذا الشكل: 1.0.1"; exit 1
+          fi
+          IFS=. read -r a b c <<< "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$((a * 1000000 + b * 1000 + c))" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+
+      - name: Panel
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Tests
+        run: |
+          go vet . ./internal/...
+          GOOS=windows go vet .
+          go test ./...
+          go test -tags cgosqlite ./internal/store ./internal/shop ./internal/web
+
+      - name: Windows exe
+        run: scripts/build-windows.sh "${{ steps.v.outputs.version }}"
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          file="$RUNNER_TEMP/tekniq.p12"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            base64 -d <<< "$KEYSTORE_BASE64" > "$file"
+            password="$KEYSTORE_PASSWORD"
+          else
+            echo "::warning::لا يوجد مفتاح توقيع محفوظ، فاستُخدم مفتاح مؤقت. لن يقبل الهاتف تحديث نسخة سابقة بهذه النسخة. أضف KEYSTORE_BASE64 و KEYSTORE_PASSWORD في Secrets."
+            password="$(openssl rand -hex 16)"
+            echo "::add-mask::$password"
+            keytool -genkeypair -storetype PKCS12 -keystore "$file" -storepass "$password" -alias tekniq -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Tekniq Pro"
+          fi
+          { echo "KEYSTORE_FILE=$file"; echo "KEYSTORE_PASSWORD=$password"; } >> "$GITHUB_ENV"
+
+      - name: Android apk
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          scripts/build-android.sh "${{ steps.v.outputs.version }}" "${{ steps.v.outputs.code }}"
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          ls -l
+          sha256sum TekniqPro-* > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with: { name: 'TekniqPro-${{ steps.v.outputs.version }}', path: release/, compression-level: 0 }
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          gh release create "v$V" release/* --target "$GITHUB_SHA" --title "تكنيك برو $V" --notes "**TekniqPro-$V.exe** للكمبيوتر (ويندوز 10 أو أحدث) و **TekniqPro-$V.apk** للهاتف (أندرويد 7 أو أحدث)."

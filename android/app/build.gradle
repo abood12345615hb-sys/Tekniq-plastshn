@@ -1,0 +1,37 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'pro.tekniq.shop'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'pro.tekniq.shop'
+        minSdk 24
+        targetSdk 35
+        versionCode((project.findProperty('versionCode') ?: '1') as int)
+        versionName((project.findProperty('versionName') ?: 'dev') as String)
+        ndk { abiFilters.addAll((project.findProperty('abis') ?: 'arm64-v8a,armeabi-v7a').split(',')) }
+    }
+    signingConfigs {
+        release {
+            def file = System.getenv('KEYSTORE_FILE')
+            if (file) {
+                storeFile = new File(file)
+                storePassword = System.getenv('KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('KEY_ALIAS') ?: 'tekniq'
+                keyPassword = System.getenv('KEY_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'rules.pro'
+            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions { sourceCompatibility 17; targetCompatibility 17 }
+    // The engine is a program, not a library: it must be unpacked to be run.
+    packagingOptions { jniLibs { useLegacyPackaging true; keepDebugSymbols += '**/libpsshop.so' } }
+    lint { abortOnError true; checkReleaseBuilds false }
+}
